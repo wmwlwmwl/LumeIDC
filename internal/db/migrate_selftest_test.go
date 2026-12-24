@@ -20,6 +20,48 @@ func TestConcurrentIndexMigrationDirective(t *testing.T) {
 	}
 }
 
+func TestNormalizeIndexDef(t *testing.T) {
+	cases := []struct {
+		name      string
+		migration string
+		existing  string
+		wantSame  bool
+	}{
+		{
+			name:      "普通索引",
+			migration: "-- 注释\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_invoices_order ON invoices(order_id);",
+			existing:  "CREATE INDEX idx_invoices_order ON public.invoices USING btree (order_id)",
+			wantSame:  true,
+		},
+		{
+			name:      "部分索引",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_service ON orders(service_id) WHERE service_id IS NOT NULL;",
+			existing:  "CREATE INDEX idx_orders_service ON public.orders USING btree (service_id) WHERE (service_id IS NOT NULL)",
+			wantSame:  true,
+		},
+		{
+			name:      "排序列",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_user_id ON notifications(user_id, id DESC);",
+			existing:  "CREATE INDEX idx_notifications_user_id ON public.notifications USING btree (user_id, id DESC)",
+			wantSame:  true,
+		},
+		{
+			name:      "定义不同",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_service ON orders(service_id);",
+			existing:  "CREATE INDEX idx_orders_service ON public.orders USING btree (status)",
+			wantSame:  false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeIndexDef(stripSQLComments(tc.migration), "") == normalizeIndexDef(tc.existing, "public")
+			if got != tc.wantSame {
+				t.Fatalf("定义比较结果不符: got=%v want=%v", got, tc.wantSame)
+			}
+		})
+	}
+}
+
 // 需要真实 PG：设置 TEST_DATABASE_DSN 才运行
 func TestMigrateCreatesTables(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_DSN")

@@ -15,13 +15,17 @@ export const adminNotifications = ref<AdminNotifications>({
 
 let started = false
 let loadSeq = 0
+let appliedSeq = 0
 
 export async function loadAdminNotifications(): Promise<void> {
   const seq = ++loadSeq
   try {
     const data = await fetchAdminNotifications()
-    // 只采用最新一次请求的结果，避免切回可见时与在途轮询竞态覆盖新数据。
-    if (seq === loadSeq) adminNotifications.value = data
+    // 只采用比已应用结果更新的成功响应；较新请求失败时，较早的成功结果仍可落地。
+    if (seq > appliedSeq) {
+      appliedSeq = seq
+      adminNotifications.value = data
+    }
   } catch {
     /* 静默：通知中心不可用不应打扰操作 */
   }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -144,16 +145,37 @@ func concurrentIndexMigration(sqlText string) (indexName, body string, ok bool) 
 	return indexName, strings.TrimSpace(rest), true
 }
 
-// runConcurrentIndexMigration 在事务外执行并发建索引，并拒绝把残留的无效索引记为已完成。
+// runConcurrentIndexMigration 在事务外执行并发建索引，并拒绝把残留的无效索引或
+// 同名但定义不同的索引记为已完成。
 func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, indexName, body string) error {
-	var invalid bool
-	if err := conn.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname=$1 AND NOT i.indisvalid)`,
-		indexName).Scan(&invalid); err != nil {
-		return fmt.Errorf("检查索引 %s 状态失败: %w", indexName, err)
+	var schema string
+	if err := conn.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		return fmt.Errorf("读取当前 schema 失败: %w", err)
 	}
-	if invalid {
-		return fmt.Errorf("索引 %s 为无效索引，请先执行 DROP INDEX CONCURRENTLY %s 后重试", indexName, indexName)
+	var valid bool
+	var existingDef string
+	err := conn.QueryRowContext(ctx,
+		`SELECT i.indisvalid, pg_get_indexdef(i.indexrelid)
+		 FROM pg_index i
+		 JOIN pg_class c ON c.oid=i.indexrelid
+		 JOIN pg_namespace n ON n.oid=c.relnamespace
+		 WHERE c.relname=$1 AND n.nspname=current_schema()`, indexName).Scan(&valid, &existingDef)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// 目标 schema 中不存在同名索引，继续创建。
+	case err != nil:
+		return fmt.Errorf("检查索引 %s 状态失败: %w", indexName, err)
+	case !valid:
+		return fmt.Errorf("索引 %s.%s 为无效索引，请先执行 DROP INDEX CONCURRENTLY %s.%s 后重试", schema, indexName, schema, indexName)
+	default:
+		if normalizeIndexDef(existingDef, schema) != normalizeIndexDef(stripSQLComments(body), "") {
+			return fmt.Errorf("索引 %s.%s 已存在但定义与迁移不一致，请核对或删除后重试", schema, indexName)
+		}
+		// 已有同名且定义一致的索引：跳过创建，直接记录版本。
+		if _, err := conn.ExecContext(ctx, `INSERT INTO schema_migrations(version) VALUES($1)`, version); err != nil {
+			return err
+		}
+		return nil
 	}
 	if _, err := conn.ExecContext(ctx, body); err != nil {
 		return fmt.Errorf("迁移 %s 失败: %w", version, err)
@@ -162,4 +184,29 @@ func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, i
 		return err
 	}
 	return nil
+}
+
+// stripSQLComments 去掉整行注释，便于比较迁移 SQL 与 pg_get_indexdef 的定义。
+func stripSQLComments(sqlText string) string {
+	lines := make([]string, 0, strings.Count(sqlText, "\n")+1)
+	for _, line := range strings.Split(sqlText, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "--") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// normalizeIndexDef 归一化索引定义用于比较：忽略大小写、schema 前缀、CONCURRENTLY/
+// IF NOT EXISTS/USING btree 与空白括号差异。
+func normalizeIndexDef(def, schema string) string {
+	def = strings.ToLower(def)
+	if schema != "" {
+		def = strings.ReplaceAll(def, strings.ToLower(schema)+".", "")
+	}
+	def = strings.ReplaceAll(def, "concurrently", "")
+	def = strings.ReplaceAll(def, "if not exists", "")
+	def = strings.ReplaceAll(def, "using btree", "")
+	return strings.NewReplacer("(", "", ")", "", ";", "", " ", "", "\t", "", "\n", "", "\r", "").Replace(def)
 }
