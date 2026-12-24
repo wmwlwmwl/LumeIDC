@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"lumeidc/internal/repo"
 	"lumeidc/internal/service"
@@ -79,20 +81,46 @@ func listThemes(dist fs.FS) ([]ThemeInfo, error) {
 
 // themeKeyCache 按 Settings 实例缓存当前模板键：SPA 文档每次导航都会调用
 // activeThemeKey，模板只在后台切换时变化，避免每次请求查 settings 表。
-var themeKeyCache sync.Map // map[*repo.Settings]string
+// 读取回填与切换失效共用同一把锁，防止切换前的在途读取把旧键写回缓存；
+// TTL 兜底多实例部署时其他实例的缓存。
+const themeKeyCacheTTL = 30 * time.Second
+
+type themeCacheEntry struct {
+	key     string
+	expires time.Time
+}
+
+var themeKeyCache = struct {
+	mu      sync.Mutex
+	entries map[*repo.Settings]themeCacheEntry
+}{entries: map[*repo.Settings]themeCacheEntry{}}
+
+func cachedThemeKey(ctx context.Context, settings *repo.Settings) string {
+	themeKeyCache.mu.Lock()
+	defer themeKeyCache.mu.Unlock()
+	if e, ok := themeKeyCache.entries[settings]; ok && time.Now().Before(e.expires) {
+		return e.key
+	}
+	key, _ := settings.Get(ctx, service.KeySiteTheme)
+	if validThemeKey(key) {
+		themeKeyCache.entries[settings] = themeCacheEntry{key: key, expires: time.Now().Add(themeKeyCacheTTL)}
+	} else {
+		delete(themeKeyCache.entries, settings)
+	}
+	return key
+}
+
+func invalidateThemeKey(settings *repo.Settings) {
+	themeKeyCache.mu.Lock()
+	delete(themeKeyCache.entries, settings)
+	themeKeyCache.mu.Unlock()
+}
 
 // activeThemeKey 读当前激活模板，校验合法性并回退 default。
 func activeThemeKey(r *http.Request, settings *repo.Settings, dist fs.FS) string {
 	key := ""
 	if settings != nil {
-		if cached, ok := themeKeyCache.Load(settings); ok {
-			key = cached.(string)
-		} else {
-			key, _ = settings.Get(r.Context(), service.KeySiteTheme)
-			if validThemeKey(key) {
-				themeKeyCache.Store(settings, key)
-			}
-		}
+		key = cachedThemeKey(r.Context(), settings)
 	}
 	if !validThemeKey(key) {
 		return "default"
@@ -151,7 +179,7 @@ func (a *Admin) themeSwitchCtx(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": 0, "msg": "保存失败，请稍后重试"})
 		return
 	}
-	themeKeyCache.Delete(a.Settings)
+	invalidateThemeKey(a.Settings)
 	writeJSON(w, map[string]any{"ok": 1})
 }
 

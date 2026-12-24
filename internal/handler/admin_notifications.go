@@ -34,18 +34,16 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	todos := make([]map[string]any, 0)
 	notices := make([]map[string]any, 0)
 	messages := make([]map[string]any, 0)
-	// 待办计数合并为一条查询（面板 60s 轮询）；失败记日志并按 0 处理，列表仍照常返回。
-	var cancelPending, identityPending, fulfillmentPending, ticketPending int
-	if err := a.DB.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM service_cancel_requests WHERE status='pending'),
-		(SELECT count(*) FROM manual_identity_submissions WHERE status='pending'),
-		(SELECT count(*) FROM services WHERE provision_error<>'' AND status<3),
-		CASE WHEN $1 THEN (SELECT count(*) FROM tickets WHERE status='pending') ELSE 0 END`,
-		plugin.Enabled("tickets")).Scan(&cancelPending, &identityPending, &fulfillmentPending, &ticketPending); err != nil {
-		log.Printf("[notifications] 计数查询失败: %v", err)
-	}
-	pending := cancelPending + identityPending + fulfillmentPending + ticketPending
+	pending := 0
 
+	// count 执行计数查询，失败记日志并按 0 处理（单组失败不影响其他组计数）
+	count := func(query string) int {
+		var n int
+		if err := a.DB.QueryRowContext(ctx, query).Scan(&n); err != nil {
+			log.Printf("[notifications] 计数查询失败: %v", err)
+		}
+		return n
+	}
 	// collect 执行列表查询并逐行构造 map；查询/扫描/遍历错误均记日志，不中断其余分组。
 	// rows 在返回时即关闭，不占用连接池连接至请求结束。
 	collect := func(dst *[]map[string]any, query string, scan func(*sql.Rows) (map[string]any, error)) {
@@ -69,6 +67,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 停用申请（待处理）→ 待办
+	pending += count(`SELECT count(*) FROM service_cancel_requests WHERE status='pending'`)
 	collect(&todos,
 		`SELECT c.id, s.name, coalesce(nullif(u.name,''), u.email), to_char(c.created_at,'YYYY-MM-DD HH24:MI')
 		 FROM service_cancel_requests c
@@ -89,6 +88,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// 实名待审核 → 待办
+	pending += count(`SELECT count(*) FROM manual_identity_submissions WHERE status='pending'`)
 	collect(&todos,
 		`SELECT v.id, coalesce(u.email,''), to_char(v.submitted_at,'YYYY-MM-DD HH24:MI')
 		 FROM manual_identity_submissions v
@@ -120,6 +120,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	// 两处过滤条件保持一致，条目跳过去才一定能落到那一行。
 	// 条件直接写 provision_error<>''（该列 NOT NULL DEFAULT ''）：包一层 coalesce 会让
 	// 优化器无法与部分索引谓词匹配，071 的索引就白建了。
+	pending += count(`SELECT count(*) FROM services WHERE provision_error<>'' AND status<3`)
 	collect(&todos,
 		`SELECT s.id, coalesce(nullif(s.name,''),'服务 #'||s.id), coalesce(s.transition_state,''),
 		        left(coalesce(s.provision_error,''),80),
@@ -149,6 +150,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 
 	// 工单（未关闭）→ 消息（工单由 tickets 插件拥有；禁用时铃铛不含工单条目）
 	if plugin.Enabled("tickets") {
+		pending += count(`SELECT count(*) FROM tickets WHERE status='pending'`)
 		collect(&messages,
 			`SELECT t.id, t.subject, coalesce(nullif(u.name,''), u.email, ''), to_char(t.updated_at,'YYYY-MM-DD HH24:MI')
 			 FROM tickets t

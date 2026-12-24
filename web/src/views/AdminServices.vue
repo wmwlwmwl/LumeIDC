@@ -625,7 +625,7 @@ async function saveEdit() {
         @refresh="load()"
       >
         <template #left>
-          <span class="admin-count">共 <b>{{ list.length }}</b> 个实例（每 10 秒自动刷新）</span>
+          <span class="admin-count">共 <b>{{ list.length }}</b> 个实例（待处理时每 10 秒、空闲时每 60 秒自动刷新，页面隐藏时暂停）</span>
         </template>
       </ArtTableHeader>
 

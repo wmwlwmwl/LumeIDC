@@ -79,11 +79,8 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	var stock int
 	var productName string
 	var requiresIdentity bool
-	var profitType int16
-	var profitValue float64
-	var serverID sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT p.stock,p.name,p.requires_identity,p.profit_type,p.profit_value,p.server_id FROM products p JOIN product_types t ON t.id=p.type_id
-		WHERE p.id=$1 AND p.hidden=false AND p.upstream_offline_reason='' AND t.hidden=false AND (t.parent_id=0 OR EXISTS (SELECT 1 FROM product_types parent WHERE parent.id=t.parent_id AND parent.hidden=false)) FOR UPDATE`, productID).Scan(&stock, &productName, &requiresIdentity, &profitType, &profitValue, &serverID)
+	err = tx.QueryRowContext(ctx, `SELECT p.stock,p.name,p.requires_identity FROM products p JOIN product_types t ON t.id=p.type_id
+		WHERE p.id=$1 AND p.hidden=false AND p.upstream_offline_reason='' AND t.hidden=false AND (t.parent_id=0 OR EXISTS (SELECT 1 FROM product_types parent WHERE parent.id=t.parent_id AND parent.hidden=false)) FOR UPDATE`, productID).Scan(&stock, &productName, &requiresIdentity)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("商品已下架")
 	}
@@ -112,10 +109,16 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	} else if stock == 0 {
 		return 0, 0, "", fmt.Errorf("商品已售罄")
 	}
+	// 价格与利润同一条语句读取，避免调价与建单重叠时混用新旧口径。
+	var profitType int16
+	var profitValue float64
+	var serverID sql.NullInt64
 	var monthlyRaw, quarterlyRaw, yearlyRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
-		productID, pricesetID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
+		`SELECT p.profit_type,p.profit_value,p.server_id,pp.monthly,pp.quarterly,pp.yearly
+		 FROM products p JOIN product_prices pp ON pp.product_id=p.id AND pp.priceset_id=$2
+		 WHERE p.id=$1`, productID, pricesetID).
+		Scan(&profitType, &profitValue, &serverID, &monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该商品未配置此价格")
 	}
 	amountRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
@@ -474,9 +477,7 @@ func (o *Orders) CreateRenewOrder(ctx context.Context, userID, serviceID int64, 
 		return 0, 0, "", fmt.Errorf("服务不存在或不可续费")
 	}
 	var requiresIdentity bool
-	var pType int16
-	var pVal float64
-	if err := tx.QueryRowContext(ctx, `SELECT requires_identity,profit_type,profit_value FROM products WHERE id=$1`, productID).Scan(&requiresIdentity, &pType, &pVal); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT requires_identity FROM products WHERE id=$1`, productID).Scan(&requiresIdentity); err != nil {
 		return 0, 0, "", fmt.Errorf("商品不存在")
 	}
 	if requiresIdentity {
@@ -497,10 +498,15 @@ func (o *Orders) CreateRenewOrder(ctx context.Context, userID, serviceID int64, 
 	}
 	// 续费金额：按产品当前价 × 保存的初购配置 × 产品利润重算，不继承下单时的一次性优惠
 	// 与订单成交额；管理员设了固定续费价（renew_*）时直接采用。季付/年付必须产品有对应周期正价。
+	// 价格与利润同一条语句读取，避免调价与建单重叠时混用新旧口径。
+	var pType int16
+	var pVal float64
 	var monthlyRaw, quarterlyRaw, yearlyRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
-		productID, psID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
+		`SELECT p.profit_type,p.profit_value,pp.monthly,pp.quarterly,pp.yearly
+		 FROM products p JOIN product_prices pp ON pp.product_id=p.id AND pp.priceset_id=$2
+		 WHERE p.id=$1`, productID, psID).
+		Scan(&pType, &pVal, &monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该产品未配置%s价格", cycleCol[cycle])
 	}
 	baseRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
