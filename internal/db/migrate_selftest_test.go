@@ -3,8 +3,22 @@ package db
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 )
+
+func TestConcurrentIndexMigrationDirective(t *testing.T) {
+	name, body, ok := concurrentIndexMigration("-- migrate:concurrent-index idx_demo\n-- 注释\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON t(c);")
+	if !ok || name != "idx_demo" || !strings.Contains(body, "CREATE INDEX CONCURRENTLY") {
+		t.Fatalf("并发索引迁移解析失败: name=%q body=%q ok=%v", name, body, ok)
+	}
+	if _, _, ok := concurrentIndexMigration("CREATE INDEX idx_demo ON t(c);"); ok {
+		t.Fatal("普通迁移不应被识别为并发索引迁移")
+	}
+	if _, _, ok := concurrentIndexMigration("-- migrate:concurrent-index bad name\nSELECT 1;"); ok {
+		t.Fatal("非法索引名应被拒绝")
+	}
+}
 
 // 需要真实 PG：设置 TEST_DATABASE_DSN 才运行
 func TestMigrateCreatesTables(t *testing.T) {

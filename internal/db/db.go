@@ -102,6 +102,12 @@ func migrate(ctx context.Context, d *sql.DB, migrations fs.FS, prefix string) er
 		if err != nil {
 			return err
 		}
+		if indexName, body, ok := concurrentIndexMigration(string(b)); ok {
+			if err := runConcurrentIndexMigration(ctx, conn, version, indexName, body); err != nil {
+				return err
+			}
+			continue
+		}
 		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -117,6 +123,43 @@ func migrate(ctx context.Context, d *sql.DB, migrations fs.FS, prefix string) er
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("迁移 %s 提交失败: %w", version, err)
 		}
+	}
+	return nil
+}
+
+const concurrentIndexDirective = "-- migrate:concurrent-index "
+
+// concurrentIndexMigration 解析并发建索引迁移：首行 `-- migrate:concurrent-index <索引名>`，
+// 其余内容为单条 CREATE INDEX CONCURRENTLY 语句。此类迁移不能在事务内执行。
+func concurrentIndexMigration(sqlText string) (indexName, body string, ok bool) {
+	first, rest, found := strings.Cut(sqlText, "\n")
+	line := strings.TrimSpace(first)
+	if !strings.HasPrefix(line, concurrentIndexDirective) {
+		return "", "", false
+	}
+	indexName = strings.TrimSpace(strings.TrimPrefix(line, concurrentIndexDirective))
+	if indexName == "" || strings.ContainsAny(indexName, " \t;") || !found {
+		return "", "", false
+	}
+	return indexName, strings.TrimSpace(rest), true
+}
+
+// runConcurrentIndexMigration 在事务外执行并发建索引，并拒绝把残留的无效索引记为已完成。
+func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, indexName, body string) error {
+	var invalid bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname=$1 AND NOT i.indisvalid)`,
+		indexName).Scan(&invalid); err != nil {
+		return fmt.Errorf("检查索引 %s 状态失败: %w", indexName, err)
+	}
+	if invalid {
+		return fmt.Errorf("索引 %s 为无效索引，请先执行 DROP INDEX CONCURRENTLY %s 后重试", indexName, indexName)
+	}
+	if _, err := conn.ExecContext(ctx, body); err != nil {
+		return fmt.Errorf("迁移 %s 失败: %w", version, err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO schema_migrations(version) VALUES($1)`, version); err != nil {
+		return err
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -101,13 +102,19 @@ func cachedThemeKey(ctx context.Context, settings *repo.Settings) string {
 	if e, ok := themeKeyCache.entries[settings]; ok && time.Now().Before(e.expires) {
 		return e.key
 	}
-	key, _ := settings.Get(ctx, service.KeySiteTheme)
-	if validThemeKey(key) {
+	key, err := settings.Get(ctx, service.KeySiteTheme)
+	switch {
+	case err == nil && validThemeKey(key):
 		themeKeyCache.entries[settings] = themeCacheEntry{key: key, expires: time.Now().Add(themeKeyCacheTTL)}
-	} else {
-		delete(themeKeyCache.entries, settings)
+		return key
+	case err == nil || errors.Is(err, sql.ErrNoRows):
+		// 未设置或值非法都回退 default，并缓存避免每次请求查库。
+		themeKeyCache.entries[settings] = themeCacheEntry{key: "default", expires: time.Now().Add(themeKeyCacheTTL)}
+		return "default"
+	default:
+		// 临时查询错误不缓存，下次请求重试。
+		return ""
 	}
-	return key
 }
 
 func invalidateThemeKey(settings *repo.Settings) {

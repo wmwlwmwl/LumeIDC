@@ -109,16 +109,10 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	} else if stock == 0 {
 		return 0, 0, "", fmt.Errorf("商品已售罄")
 	}
-	// 价格与利润同一条语句读取，避免调价与建单重叠时混用新旧口径。
-	var profitType int16
-	var profitValue float64
-	var serverID sql.NullInt64
 	var monthlyRaw, quarterlyRaw, yearlyRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT p.profit_type,p.profit_value,p.server_id,pp.monthly,pp.quarterly,pp.yearly
-		 FROM products p JOIN product_prices pp ON pp.product_id=p.id AND pp.priceset_id=$2
-		 WHERE p.id=$1`, productID, pricesetID).
-		Scan(&profitType, &profitValue, &serverID, &monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
+		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
+		productID, pricesetID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该商品未配置此价格")
 	}
 	amountRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
@@ -147,6 +141,14 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	}
 	// 成本口径 = 基础价 + 配置费用 + 初装费（初装费是上游一次性费用，仅首购收取）；
 	// 按产品利润设置加成出售（对齐 ZJMF 上游百分比语义）。
+	var profitType int16
+	var profitValue float64
+	var serverID sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT profit_type,profit_value,server_id FROM products WHERE id=$1`, productID).
+		Scan(&profitType, &profitValue, &serverID); err != nil {
+		return 0, 0, "", err
+	}
 	// 产品未设置利润时回退服务器默认
 	if profitValue <= 0 && serverID.Valid {
 		tx.QueryRowContext(ctx, `SELECT coalesce(profit_type,0),coalesce(profit_value,0) FROM servers WHERE id=$1`, serverID.Int64).Scan(&profitType, &profitValue)
@@ -498,15 +500,10 @@ func (o *Orders) CreateRenewOrder(ctx context.Context, userID, serviceID int64, 
 	}
 	// 续费金额：按产品当前价 × 保存的初购配置 × 产品利润重算，不继承下单时的一次性优惠
 	// 与订单成交额；管理员设了固定续费价（renew_*）时直接采用。季付/年付必须产品有对应周期正价。
-	// 价格与利润同一条语句读取，避免调价与建单重叠时混用新旧口径。
-	var pType int16
-	var pVal float64
 	var monthlyRaw, quarterlyRaw, yearlyRaw string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT p.profit_type,p.profit_value,pp.monthly,pp.quarterly,pp.yearly
-		 FROM products p JOIN product_prices pp ON pp.product_id=p.id AND pp.priceset_id=$2
-		 WHERE p.id=$1`, productID, psID).
-		Scan(&pType, &pVal, &monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
+		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
+		productID, psID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该产品未配置%s价格", cycleCol[cycle])
 	}
 	baseRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
@@ -538,6 +535,11 @@ func (o *Orders) CreateRenewOrder(ctx context.Context, userID, serviceID int64, 
 		return 0, 0, "", err
 	}
 	// 续费只收周期费：上游初装费（quote.Setup）是一次性费用，仅首购收取，这里刻意用 Total。
+	var pType int16
+	var pVal float64
+	if err := tx.QueryRowContext(ctx, `SELECT profit_type,profit_value FROM products WHERE id=$1`, productID).Scan(&pType, &pVal); err != nil {
+		return 0, 0, "", err
+	}
 	amountRaw := strconv.FormatFloat(mathRound(applyProfit(quote.Total, pType, pVal)), 'f', 2, 64)
 	// 管理员固定续费价优先（后台「编辑服务」设置；NULL/0 表示跟随产品价）
 	var ov *float64
