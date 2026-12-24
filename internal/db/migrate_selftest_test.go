@@ -51,14 +51,37 @@ func TestNormalizeIndexDef(t *testing.T) {
 			existing:  "CREATE INDEX idx_orders_service ON public.orders USING btree (status)",
 			wantSame:  false,
 		},
+		{
+			name:      "谓词括号分组不同",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON t(a) WHERE (p OR q) AND r;",
+			existing:  "CREATE INDEX idx_demo ON public.t USING btree (a) WHERE (p OR (q AND r))",
+			wantSame:  false,
+		},
+		{
+			name:      "字符串字面量大小写不同",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON t(a) WHERE status = 'Paid';",
+			existing:  "CREATE INDEX idx_demo ON public.t USING btree (a) WHERE (status = 'paid')",
+			wantSame:  false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := normalizeIndexDef(stripSQLComments(tc.migration), "") == normalizeIndexDef(tc.existing, "public")
+			got := normalizeIndexDef(tc.migration, "public") == normalizeIndexDef(tc.existing, "public")
 			if got != tc.wantSame {
 				t.Fatalf("定义比较结果不符: got=%v want=%v", got, tc.wantSame)
 			}
 		})
+	}
+}
+
+func TestStripSQLCommentsKeepsStringLiterals(t *testing.T) {
+	in := "SELECT '-- keep\n-- keep too';\n-- drop\nSELECT 2; /* drop block */"
+	got := stripSQLComments(in)
+	if !strings.Contains(got, "-- keep\n-- keep too") {
+		t.Fatalf("字符串字面量中的注释内容被改写: %q", got)
+	}
+	if strings.Contains(got, "-- drop") || strings.Contains(got, "drop block") {
+		t.Fatalf("字符串外的注释未剥离: %q", got)
 	}
 }
 

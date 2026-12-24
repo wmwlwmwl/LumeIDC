@@ -82,7 +82,7 @@ func listThemes(dist fs.FS) ([]ThemeInfo, error) {
 
 // themeKeyCache 按 Settings 实例缓存当前模板键：SPA 文档每次导航都会调用
 // activeThemeKey，模板只在后台切换时变化，避免每次请求查 settings 表。
-// 读取回填与切换失效共用同一把锁，防止切换前的在途读取把旧键写回缓存；
+// 读取不持锁查库，回填前校验版本，防止切换前的在途读取把旧键写回缓存；
 // TTL 兜底多实例部署时其他实例的缓存。
 const themeKeyCacheTTL = 30 * time.Second
 
@@ -92,17 +92,34 @@ type themeCacheEntry struct {
 }
 
 var themeKeyCache = struct {
-	mu      sync.Mutex
-	entries map[*repo.Settings]themeCacheEntry
-}{entries: map[*repo.Settings]themeCacheEntry{}}
+	mu       sync.Mutex
+	entries  map[*repo.Settings]themeCacheEntry
+	versions map[*repo.Settings]uint64
+}{
+	entries:  map[*repo.Settings]themeCacheEntry{},
+	versions: map[*repo.Settings]uint64{},
+}
 
 func cachedThemeKey(ctx context.Context, settings *repo.Settings) string {
 	themeKeyCache.mu.Lock()
-	defer themeKeyCache.mu.Unlock()
 	if e, ok := themeKeyCache.entries[settings]; ok && time.Now().Before(e.expires) {
+		themeKeyCache.mu.Unlock()
 		return e.key
 	}
+	version := themeKeyCache.versions[settings]
+	themeKeyCache.mu.Unlock()
+
 	key, err := settings.Get(ctx, service.KeySiteTheme)
+
+	themeKeyCache.mu.Lock()
+	defer themeKeyCache.mu.Unlock()
+	if themeKeyCache.versions[settings] != version {
+		// 读取期间发生切换：本次响应按读取结果返回，但不把旧值写回缓存。
+		if err == nil && validThemeKey(key) {
+			return key
+		}
+		return "default"
+	}
 	switch {
 	case err == nil && validThemeKey(key):
 		themeKeyCache.entries[settings] = themeCacheEntry{key: key, expires: time.Now().Add(themeKeyCacheTTL)}
@@ -120,6 +137,7 @@ func cachedThemeKey(ctx context.Context, settings *repo.Settings) string {
 func invalidateThemeKey(settings *repo.Settings) {
 	themeKeyCache.mu.Lock()
 	delete(themeKeyCache.entries, settings)
+	themeKeyCache.versions[settings]++
 	themeKeyCache.mu.Unlock()
 }
 

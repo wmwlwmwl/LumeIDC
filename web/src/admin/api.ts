@@ -405,6 +405,7 @@ export interface AdminNoticeItem {
 export interface AdminNotifications {
   ok: number
   pending: number
+  partial: boolean
   todos: AdminNoticeItem[]
   messages: AdminNoticeItem[]
   notices: AdminNoticeItem[]
@@ -414,6 +415,7 @@ export async function fetchAdminNotifications(): Promise<AdminNotifications> {
   return {
     ok: res.ok ?? 0,
     pending: res.pending ?? 0,
+    partial: res.partial ?? false,
     todos: res.todos ?? [],
     messages: res.messages ?? [],
     notices: res.notices ?? [],
