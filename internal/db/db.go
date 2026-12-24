@@ -148,9 +148,20 @@ func concurrentIndexMigration(sqlText string) (indexName, body string, ok bool) 
 // runConcurrentIndexMigration 在事务外执行并发建索引，并拒绝把残留的无效索引或
 // 同名但定义不同的索引记为已完成；中断留下的无效索引会按 PostgreSQL 建议删除后重建。
 func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, indexName, body string) error {
+	tableRef, ok := concurrentIndexTable(body)
+	if !ok {
+		return fmt.Errorf("无法解析迁移 %s 的目标表", version)
+	}
 	var schema string
-	if err := conn.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		return fmt.Errorf("读取当前 schema 失败: %w", err)
+	if err := conn.QueryRowContext(ctx,
+		`SELECT n.nspname
+		 FROM pg_class c
+		 JOIN pg_namespace n ON n.oid=c.relnamespace
+		 WHERE c.oid = to_regclass($1)`, tableRef).Scan(&schema); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("迁移 %s 的目标表 %s 不存在", version, tableRef)
+		}
+		return fmt.Errorf("解析迁移 %s 的目标表 %s 失败: %w", version, tableRef, err)
 	}
 	expectedDef := normalizeIndexDef(body, schema)
 
@@ -162,7 +173,7 @@ func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, i
 		 FROM pg_class c
 		 JOIN pg_namespace n ON n.oid=c.relnamespace
 		 LEFT JOIN pg_index i ON i.indexrelid=c.oid
-		 WHERE c.relname=$1 AND n.nspname=current_schema()`, indexName).Scan(&relkind, &valid, &existingDef)
+		 WHERE c.relname=$1 AND n.nspname=$2`, indexName, schema).Scan(&relkind, &valid, &existingDef)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// 目标 schema 中不存在同名对象，继续创建。
@@ -198,7 +209,7 @@ func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, i
 		 FROM pg_index i
 		 JOIN pg_class c ON c.oid=i.indexrelid
 		 JOIN pg_namespace n ON n.oid=c.relnamespace
-		 WHERE c.relname=$1 AND n.nspname=current_schema()`, indexName).Scan(&createdValid, &createdDef); err != nil {
+		 WHERE c.relname=$1 AND n.nspname=$2`, indexName, schema).Scan(&createdValid, &createdDef); err != nil {
 		return fmt.Errorf("校验索引 %s.%s 失败: %w", schema, indexName, err)
 	}
 	if !createdValid {
@@ -211,6 +222,29 @@ func runConcurrentIndexMigration(ctx context.Context, conn *sql.Conn, version, i
 		return err
 	}
 	return nil
+}
+
+// concurrentIndexTable 解析 CREATE INDEX ... ON 后的目标表引用，保留引号以便 to_regclass 解析。
+func concurrentIndexTable(body string) (string, bool) {
+	tokens := tokenizeSQL(stripSQLComments(body))
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i].quoted || tokens[i].text != "on" {
+			continue
+		}
+		j := i + 1
+		if j < len(tokens) && !tokens[j].quoted && tokens[j].text == "only" {
+			j++
+		}
+		if j >= len(tokens) {
+			return "", false
+		}
+		table := tokens[j].text
+		if j+2 < len(tokens) && !tokens[j+1].quoted && tokens[j+1].text == "." {
+			table += "." + tokens[j+2].text
+		}
+		return table, true
+	}
+	return "", false
 }
 
 func quoteIdent(s string) string {
@@ -318,7 +352,6 @@ func tokenizeSQL(s string) []sqlToken {
 // 谓词括号分组，避免把语义不同的索引判为相同。
 func normalizeIndexDef(def, schema string) string {
 	tokens := tokenizeSQL(stripSQLComments(def))
-	schema = strings.ToLower(schema)
 	out := make([]sqlToken, 0, len(tokens))
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
@@ -334,10 +367,10 @@ func normalizeIndexDef(def, schema string) string {
 				i++
 				continue
 			}
-			if schema != "" && t.text == schema && i+2 < len(tokens) && !tokens[i+1].quoted && tokens[i+1].text == "." {
-				i++
-				continue
-			}
+		}
+		if schemaTokenMatches(t, schema) && i+2 < len(tokens) && !tokens[i+1].quoted && tokens[i+1].text == "." {
+			i++
+			continue
 		}
 		out = append(out, t)
 	}
@@ -352,6 +385,19 @@ func normalizeIndexDef(def, schema string) string {
 		parts[i] = t.text
 	}
 	return strings.Join(parts, " ")
+}
+
+func schemaTokenMatches(t sqlToken, schema string) bool {
+	if schema == "" {
+		return false
+	}
+	if t.quoted {
+		if len(t.text) >= 2 && t.text[0] == '"' && t.text[len(t.text)-1] == '"' {
+			return strings.ReplaceAll(t.text[1:len(t.text)-1], `""`, `"`) == schema
+		}
+		return false
+	}
+	return t.text == strings.ToLower(schema)
 }
 
 func stripOuterParens(tokens []sqlToken, start int) []sqlToken {

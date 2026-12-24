@@ -63,14 +63,48 @@ func TestNormalizeIndexDef(t *testing.T) {
 			existing:  "CREATE INDEX idx_demo ON public.t USING btree (a) WHERE (status = 'paid')",
 			wantSame:  false,
 		},
+		{
+			name:      "带引号的 schema 前缀",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON invoices(order_id);",
+			existing:  `CREATE INDEX idx_demo ON "TenantA".invoices USING btree (order_id)`,
+			wantSame:  true,
+		},
+		{
+			name:      "带引号的其他 schema 前缀不匹配",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON invoices(order_id);",
+			existing:  `CREATE INDEX idx_demo ON "TenantB".invoices USING btree (order_id)`,
+			wantSame:  false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := normalizeIndexDef(tc.migration, "public") == normalizeIndexDef(tc.existing, "public")
+			schema := "public"
+			if tc.name == "带引号的 schema 前缀" || tc.name == "带引号的其他 schema 前缀不匹配" {
+				schema = "TenantA"
+			}
+			got := normalizeIndexDef(tc.migration, schema) == normalizeIndexDef(tc.existing, schema)
 			if got != tc.wantSame {
 				t.Fatalf("定义比较结果不符: got=%v want=%v", got, tc.wantSame)
 			}
 		})
+	}
+}
+
+func TestConcurrentIndexTable(t *testing.T) {
+	cases := []struct {
+		sql  string
+		want string
+	}{
+		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON invoices(order_id);", "invoices"},
+		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON public.invoices(order_id);", "public.invoices"},
+		{`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON "TenantA".invoices(order_id);`, `"TenantA".invoices`},
+		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON ONLY invoices(order_id);", "invoices"},
+	}
+	for _, tc := range cases {
+		got, ok := concurrentIndexTable(tc.sql)
+		if !ok || got != tc.want {
+			t.Fatalf("目标表解析不符: got=%q ok=%v want=%q", got, ok, tc.want)
+		}
 	}
 }
 
