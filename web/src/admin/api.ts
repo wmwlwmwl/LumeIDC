@@ -22,7 +22,7 @@ export interface AdminDashboard {
 }
 
 export async function fetchDashboard(): Promise<AdminDashboard> {
-  const res = await http.get<{ ok: number; counts?: AdminCounts; trends?: AdminTrendPoint[] }>('/')
+  const res = await http.get<{ ok: number; counts?: AdminCounts; trends?: AdminTrendPoint[] }>('')
   return {
     counts: (res.counts || { users: 0, orders: 0, services: 0 }) as unknown as AdminCounts,
     trends: res.trends || [],
