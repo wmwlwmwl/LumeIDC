@@ -124,10 +124,6 @@ VNC 控制台为前台 SPA 页面（`/services/{id}/console`，`web/src/views/Se
 
 安装结果页（`done.html`、`error.html`）仍由 Go 原生渲染，样式已全部内联，不依赖外部静态资源。
 
-## ai提供商
-
-https://api.6top.site/
-
 
 ## License
 
