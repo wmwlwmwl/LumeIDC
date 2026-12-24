@@ -20,6 +20,23 @@ func (s *Settings) Set(ctx context.Context, key, value string) error {
 	return err
 }
 
+// SetMany 一次写入多项设置（单条 upsert，避免逐键往返）。
+func (s *Settings) SetMany(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	vals := make([]string, 0, len(values))
+	for k, v := range values {
+		keys = append(keys, k)
+		vals = append(vals, v)
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO settings(key,value) SELECT * FROM unnest($1::text[], $2::text[])
+		 ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, keys, vals)
+	return err
+}
+
 // Bool 读取开关类设置：值恰为 "1" 视为开；缺失或出错回退 fallback。
 func (s *Settings) Bool(ctx context.Context, key string, fallback bool) bool {
 	var v string

@@ -25,7 +25,7 @@ func noticeFulfillmentOp(state string) string {
 // AdminNotifications GET /admin/notifications — 后台通知中心（Art 顶栏消息面板）。
 // 返回待办（停用申请/实名待审核）、消息（工单）、通知（公告）与待办总数。
 // ponytail: 面板为 60s 轮询的只读聚合，单组查询失败只记日志并返回其余分组
-// （可用性优先）；持续为空需查服务端日志，不向前端暴露部分失败状态。
+// （可用性优先），同时用 partial 标记结果不完整，前端据此避免遮挡完整响应。
 func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	if _, ok := middleware.RequireAdmin(w, r); !ok || a.DB == nil {
 		return
@@ -35,12 +35,14 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	notices := make([]map[string]any, 0)
 	messages := make([]map[string]any, 0)
 	pending := 0
+	partial := false
 
-	// count 执行计数查询，失败记日志并按 0 处理
+	// count 执行计数查询，失败记日志并按 0 处理（单组失败不影响其他组计数）
 	count := func(query string) int {
 		var n int
 		if err := a.DB.QueryRowContext(ctx, query).Scan(&n); err != nil {
 			log.Printf("[notifications] 计数查询失败: %v", err)
+			partial = true
 		}
 		return n
 	}
@@ -50,6 +52,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 		rows, err := a.DB.QueryContext(ctx, query)
 		if err != nil {
 			log.Printf("[notifications] 查询失败: %v", err)
+			partial = true
 			return
 		}
 		defer rows.Close()
@@ -57,12 +60,14 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 			m, err := scan(rows)
 			if err != nil {
 				log.Printf("[notifications] 读取行失败: %v", err)
+				partial = true
 				continue
 			}
 			*dst = append(*dst, m)
 		}
 		if err := rows.Err(); err != nil {
 			log.Printf("[notifications] 遍历失败: %v", err)
+			partial = true
 		}
 	}
 
@@ -189,7 +194,7 @@ func (a *Admin) adminNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{
-		"ok": 1, "pending": pending,
+		"ok": 1, "pending": pending, "partial": partial,
 		"todos": todos, "messages": messages, "notices": notices,
 	})
 }

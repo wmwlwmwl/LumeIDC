@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"lumeidc/internal/repo"
 	"lumeidc/internal/service"
@@ -76,11 +80,72 @@ func listThemes(dist fs.FS) ([]ThemeInfo, error) {
 	return list, nil
 }
 
+// themeKeyCache 按 Settings 实例缓存当前模板键：SPA 文档每次导航都会调用
+// activeThemeKey，模板只在后台切换时变化，避免每次请求查 settings 表。
+// 读取不持锁查库，回填前校验版本，防止切换前的在途读取把旧键写回缓存；
+// TTL 兜底多实例部署时其他实例的缓存。
+const themeKeyCacheTTL = 30 * time.Second
+
+type themeCacheEntry struct {
+	key     string
+	expires time.Time
+}
+
+var themeKeyCache = struct {
+	mu       sync.Mutex
+	entries  map[*repo.Settings]themeCacheEntry
+	versions map[*repo.Settings]uint64
+}{
+	entries:  map[*repo.Settings]themeCacheEntry{},
+	versions: map[*repo.Settings]uint64{},
+}
+
+func cachedThemeKey(ctx context.Context, settings *repo.Settings) string {
+	themeKeyCache.mu.Lock()
+	if e, ok := themeKeyCache.entries[settings]; ok && time.Now().Before(e.expires) {
+		themeKeyCache.mu.Unlock()
+		return e.key
+	}
+	version := themeKeyCache.versions[settings]
+	themeKeyCache.mu.Unlock()
+
+	key, err := settings.Get(ctx, service.KeySiteTheme)
+
+	themeKeyCache.mu.Lock()
+	defer themeKeyCache.mu.Unlock()
+	if themeKeyCache.versions[settings] != version {
+		// 读取期间发生切换：本次响应按读取结果返回，但不把旧值写回缓存。
+		if err == nil && validThemeKey(key) {
+			return key
+		}
+		return "default"
+	}
+	switch {
+	case err == nil && validThemeKey(key):
+		themeKeyCache.entries[settings] = themeCacheEntry{key: key, expires: time.Now().Add(themeKeyCacheTTL)}
+		return key
+	case err == nil || errors.Is(err, sql.ErrNoRows):
+		// 未设置或值非法都回退 default，并缓存避免每次请求查库。
+		themeKeyCache.entries[settings] = themeCacheEntry{key: "default", expires: time.Now().Add(themeKeyCacheTTL)}
+		return "default"
+	default:
+		// 临时查询错误不缓存，下次请求重试。
+		return ""
+	}
+}
+
+func invalidateThemeKey(settings *repo.Settings) {
+	themeKeyCache.mu.Lock()
+	delete(themeKeyCache.entries, settings)
+	themeKeyCache.versions[settings]++
+	themeKeyCache.mu.Unlock()
+}
+
 // activeThemeKey 读当前激活模板，校验合法性并回退 default。
 func activeThemeKey(r *http.Request, settings *repo.Settings, dist fs.FS) string {
 	key := ""
 	if settings != nil {
-		key, _ = settings.Get(r.Context(), service.KeySiteTheme)
+		key = cachedThemeKey(r.Context(), settings)
 	}
 	if !validThemeKey(key) {
 		return "default"
@@ -139,6 +204,7 @@ func (a *Admin) themeSwitchCtx(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": 0, "msg": "保存失败，请稍后重试"})
 		return
 	}
+	invalidateThemeKey(a.Settings)
 	writeJSON(w, map[string]any{"ok": 1})
 }
 

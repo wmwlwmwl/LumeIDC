@@ -66,18 +66,41 @@ func (r *FulfillmentJobs) recoverExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		var kind, provider string
-		err := tx.QueryRowContext(ctx, `SELECT j.kind,coalesce(s.upstream_provider,'') FROM fulfillment_jobs j
-			JOIN services s ON s.id=j.service_id
-			WHERE j.service_id=$1 AND j.status='running' AND (j.lease_until IS NULL OR j.lease_until<=now())
-			ORDER BY j.id LIMIT 1 FOR UPDATE`, id).Scan(&kind, &provider)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
+	if len(ids) == 0 {
+		return tx.Commit()
+	}
+	type expiredJob struct {
+		serviceID      int64
+		kind, provider string
+	}
+	jobRows, err := tx.QueryContext(ctx, `SELECT j.service_id, j.kind, coalesce(s.upstream_provider,'')
+		FROM fulfillment_jobs j JOIN services s ON s.id=j.service_id
+		WHERE j.service_id = ANY($1) AND j.status='running' AND (j.lease_until IS NULL OR j.lease_until<=now())
+		ORDER BY j.service_id, j.id FOR UPDATE OF j`, ids)
+	if err != nil {
+		return err
+	}
+	seen := make(map[int64]bool, len(ids))
+	var jobs []expiredJob
+	for jobRows.Next() {
+		var job expiredJob
+		if err := jobRows.Scan(&job.serviceID, &job.kind, &job.provider); err != nil {
+			jobRows.Close()
 			return err
 		}
+		if seen[job.serviceID] {
+			continue
+		}
+		seen[job.serviceID] = true
+		jobs = append(jobs, job)
+	}
+	err = jobRows.Err()
+	jobRows.Close()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		id, kind, provider := job.serviceID, job.kind, job.provider
 		// EasyPanel 续费不调用上游、没有账单或远端续费副作用；任务只要租约过期，
 		// 直接回 retry 即可。进程中断不应把它隔离成「请核对上游账单」，否则管理员
 		// 只能看到一个对 EP 不适用的人工复核状态。
@@ -260,23 +283,24 @@ func FulfillmentRetryHistoryTx(ctx context.Context, tx *sql.Tx, jobID int64) ([]
 
 // SupersedeFulfillmentHistoryTx 保留失败证据，不把被接替的任务冒充成功；调用者须持服务行锁。
 func SupersedeFulfillmentHistoryTx(ctx context.Context, tx *sql.Tx, jobID int64, ids []int64) error {
-	for _, id := range ids {
-		res, err := tx.ExecContext(ctx, `UPDATE fulfillment_jobs a SET status='dead',superseded_by=b.id
+	if len(ids) == 0 {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE fulfillment_jobs a SET status='dead',superseded_by=b.id
  FROM fulfillment_jobs b JOIN services s ON s.id=b.service_id
- WHERE a.id=$1 AND b.id=$2 AND `+fulfillmentRetryBusiness+`
+ WHERE a.id = ANY($1) AND b.id=$2 AND `+fulfillmentRetryBusiness+`
  AND a.superseded_by IS NULL AND NOT a.recovery_required AND a.lease_until IS NULL
  AND a.created_at<=a.updated_at AND a.updated_at<=b.created_at
- AND a.status IN ('manual_review','dead')`, id, jobID)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return errors.New("历史履约任务已变化，禁止接替，请重新核对")
-		}
+ AND a.status IN ('manual_review','dead')`, ids, jobID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return errors.New("历史履约任务已变化，禁止接替，请重新核对")
 	}
 	return nil
 }

@@ -84,6 +84,28 @@ func (p *Products) ListAll(ctx context.Context) ([]Product, error) {
 	return out, rows.Err()
 }
 
+// NamesByIDs 批量取商品名称（活动详情等只需名称的场景，避免逐条 Get）。
+func (p *Products) NamesByIDs(ctx context.Context, ids []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT id,name FROM products WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
+}
+
 // ListAdmin 一次读取后台产品列表所需的价格、配置和利润回退数据。
 func (p *Products) ListAdmin(ctx context.Context, pricesetID int64) ([]AdminProductRow, error) {
 	rows, err := p.db.QueryContext(ctx, `
@@ -642,13 +664,16 @@ func (p *Products) SetUpgradeWhitelist(ctx context.Context, productID int64, ena
 		`DELETE FROM product_upgrade_targets WHERE product_id=$1`, productID); err != nil {
 		return err
 	}
+	filtered := make([]int64, 0, len(targets))
 	for _, t := range targets {
-		if t == productID {
-			continue // 不能把自己列为升级目标
+		if t != productID { // 不能把自己列为升级目标
+			filtered = append(filtered, t)
 		}
+	}
+	if len(filtered) > 0 {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO product_upgrade_targets(product_id,target_product_id) VALUES($1,$2)
-			 ON CONFLICT DO NOTHING`, productID, t); err != nil {
+			`INSERT INTO product_upgrade_targets(product_id,target_product_id)
+			 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`, productID, filtered); err != nil {
 			return err
 		}
 	}

@@ -746,10 +746,8 @@ func (n *Notifier) ListPage(ctx context.Context, userID int64, category, keyword
 		arg++
 	}
 	var total, unread int
-	if err := n.db.QueryRowContext(ctx, `SELECT count(*) FROM notifications n`+where, args...).Scan(&total); err != nil {
-		return nil, 0, 0, err
-	}
-	if err := n.db.QueryRowContext(ctx, `SELECT count(*) FROM notifications n`+where+` AND n.read=false`, args...).Scan(&unread); err != nil {
+	if err := n.db.QueryRowContext(ctx,
+		`SELECT count(*), count(*) FILTER (WHERE n.read=false) FROM notifications n`+where, args...).Scan(&total, &unread); err != nil {
 		return nil, 0, 0, err
 	}
 	args = append(args, limit, (page-1)*limit)

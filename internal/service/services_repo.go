@@ -369,14 +369,12 @@ type AdminServiceFilter struct {
 
 // AdminList 后台服务列表（服务端筛选，LIMIT 200 保持）。
 func (s *ServicesRepo) AdminList(ctx context.Context, f AdminServiceFilter) ([]AdminServiceRow, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM fulfillment_jobs WHERE service_id=sv.id AND recovery_required),
-	        coalesce((SELECT min(kind) FROM fulfillment_jobs WHERE service_id=sv.id AND recovery_required),''),
-	        coalesce((SELECT min(claim_version) FROM fulfillment_jobs WHERE service_id=sv.id AND recovery_required),0),
+	query := `SELECT coalesce(j.recovery,false), coalesce(j.kind,''), coalesce(j.version,0),
 	        sv.id, sv.user_id, coalesce(u.email,''), coalesce(sv.name,''),
 	        CASE sv.status WHEN 0 THEN '待开通' WHEN 1 THEN '激活' WHEN 2 THEN '已停机' ELSE '已删除' END,
 	        to_char(coalesce(sv.expires_at, sv.created_at),'YYYY-MM-DD'),
 	        coalesce(sv.upstream_host_id::text,''), coalesce(sv.provision_error,''), coalesce(sv.transition_state,''),
-	        coalesce((SELECT profit FROM orders WHERE id=sv.order_id),'0'),
+	        coalesce(o.profit,'0'),
 	        sv.product_id, coalesce(sv.hostname,''), coalesce(sv.expires_at, sv.created_at),
 	        coalesce(sv.renew_monthly::text,''), coalesce(sv.renew_quarterly::text,''), coalesce(sv.renew_yearly::text,''),
 	        coalesce(sv.config_desc,''),
@@ -389,6 +387,10 @@ func (s *ServicesRepo) AdminList(ctx context.Context, f AdminServiceFilter) ([]A
 	 LEFT JOIN servers s ON s.id=p.server_id
 	 LEFT JOIN orders o ON o.id=sv.order_id
 	 LEFT JOIN product_prices pp ON pp.product_id=p.id AND pp.priceset_id=(SELECT min(id) FROM pricesets)
+	 LEFT JOIN LATERAL (
+	   SELECT count(*) > 0 AS recovery, min(kind) AS kind, min(claim_version) AS version
+	   FROM fulfillment_jobs WHERE service_id=sv.id AND recovery_required
+	 ) j ON true
 	 WHERE sv.status < 3`
 	args := []any{}
 	// orderPrefix 仅在按编号精确命中时非空，让目标服务排最前（默认排序不变）。

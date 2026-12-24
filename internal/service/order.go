@@ -109,11 +109,13 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	} else if stock == 0 {
 		return 0, 0, "", fmt.Errorf("商品已售罄")
 	}
-	var amountRaw string
-	query := fmt.Sprintf(`SELECT %s FROM product_prices WHERE product_id=$1 AND priceset_id=$2`, col)
-	if err := tx.QueryRowContext(ctx, query, productID, pricesetID).Scan(&amountRaw); err != nil {
+	var monthlyRaw, quarterlyRaw, yearlyRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
+		productID, pricesetID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该商品未配置此价格")
 	}
+	amountRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
 	base, err := strconv.ParseFloat(amountRaw, 64)
 	if err != nil || base < 0 {
 		return 0, 0, "", fmt.Errorf("商品价格无效")
@@ -121,21 +123,9 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	// 周期可售性：产品存在正价周期时，只能购买已配置（正价）的周期。
 	// 三个周期价全为 0 时不做限制：product_prices 三列是 NOT NULL DEFAULT 0，
 	// 「未配置该周期」和「该周期 0 元」无法区分，一刀切会误伤靠配置项计价的纯配置计价产品。
-	var monthly, quarterly, yearly float64
-	for name, value := range map[string]string{"monthly": "monthly", "quarterly": "quarterly", "yearly": "yearly"} {
-		var raw string
-		if err := tx.QueryRowContext(ctx, `SELECT `+value+` FROM product_prices WHERE product_id=$1 AND priceset_id=$2`, productID, pricesetID).Scan(&raw); err == nil {
-			v, _ := strconv.ParseFloat(raw, 64)
-			switch name {
-			case "monthly":
-				monthly = v
-			case "quarterly":
-				quarterly = v
-			case "yearly":
-				yearly = v
-			}
-		}
-	}
+	monthly, _ := strconv.ParseFloat(monthlyRaw, 64)
+	quarterly, _ := strconv.ParseFloat(quarterlyRaw, 64)
+	yearly, _ := strconv.ParseFloat(yearlyRaw, 64)
 	if cycles, _ := AvailableCycles(monthly, quarterly, yearly); len(cycles) > 0 && base <= 0 {
 		return 0, 0, "", fmt.Errorf("该产品未提供所选计费周期")
 	}
@@ -153,18 +143,15 @@ func (o *Orders) CreateOrder(ctx context.Context, userID, productID, pricesetID 
 	// 按产品利润设置加成出售（对齐 ZJMF 上游百分比语义）。
 	var profitType int16
 	var profitValue float64
+	var serverID sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT profit_type,profit_value FROM products WHERE id=$1`, productID).Scan(&profitType, &profitValue); err != nil {
+		`SELECT profit_type,profit_value,server_id FROM products WHERE id=$1`, productID).
+		Scan(&profitType, &profitValue, &serverID); err != nil {
 		return 0, 0, "", err
 	}
 	// 产品未设置利润时回退服务器默认
-	if profitValue <= 0 {
-		var sid sql.NullInt64
-		tx.QueryRowContext(ctx, `SELECT server_id FROM products WHERE id=$1`, productID).Scan(&sid)
-		if sid.Valid {
-			tx.QueryRowContext(ctx, `SELECT coalesce(profit_type,0) FROM servers WHERE id=$1`, sid.Int64).Scan(&profitType)
-			tx.QueryRowContext(ctx, `SELECT coalesce(profit_value,0) FROM servers WHERE id=$1`, sid.Int64).Scan(&profitValue)
-		}
+	if profitValue <= 0 && serverID.Valid {
+		tx.QueryRowContext(ctx, `SELECT coalesce(profit_type,0),coalesce(profit_value,0) FROM servers WHERE id=$1`, serverID.Int64).Scan(&profitType, &profitValue)
 	}
 	cost := mathRound(quote.PayableOnce())
 	sell := mathRound(applyProfit(cost, profitType, profitValue))
@@ -513,31 +500,21 @@ func (o *Orders) CreateRenewOrder(ctx context.Context, userID, serviceID int64, 
 	}
 	// 续费金额：按产品当前价 × 保存的初购配置 × 产品利润重算，不继承下单时的一次性优惠
 	// 与订单成交额；管理员设了固定续费价（renew_*）时直接采用。季付/年付必须产品有对应周期正价。
-	query := fmt.Sprintf(`SELECT %s FROM product_prices WHERE product_id=$1 AND priceset_id=$2`, col)
-	var baseRaw string
-	if err := tx.QueryRowContext(ctx, query, productID, psID).Scan(&baseRaw); err != nil {
+	var monthlyRaw, quarterlyRaw, yearlyRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT monthly,quarterly,yearly FROM product_prices WHERE product_id=$1 AND priceset_id=$2`,
+		productID, psID).Scan(&monthlyRaw, &quarterlyRaw, &yearlyRaw); err != nil {
 		return 0, 0, "", fmt.Errorf("该产品未配置%s价格", cycleCol[cycle])
 	}
+	baseRaw := map[string]string{"monthly": monthlyRaw, "quarterly": quarterlyRaw, "yearly": yearlyRaw}[col]
 	base, err := strconv.ParseFloat(baseRaw, 64)
 	if err != nil || !money.FiniteNonNegative(base) {
 		return 0, 0, "", fmt.Errorf("商品价格无效")
 	}
 	// 周期可售性：与新购同口径（见 CreateOrder 处的说明，全 0 价产品不做周期限制）。
-	var monthly, quarterly, yearly float64
-	for name, value := range map[string]string{"monthly": "monthly", "quarterly": "quarterly", "yearly": "yearly"} {
-		var raw string
-		if err := tx.QueryRowContext(ctx, `SELECT `+value+` FROM product_prices WHERE product_id=$1 AND priceset_id=$2`, productID, psID).Scan(&raw); err == nil {
-			v, _ := strconv.ParseFloat(raw, 64)
-			switch name {
-			case "monthly":
-				monthly = v
-			case "quarterly":
-				quarterly = v
-			case "yearly":
-				yearly = v
-			}
-		}
-	}
+	monthly, _ := strconv.ParseFloat(monthlyRaw, 64)
+	quarterly, _ := strconv.ParseFloat(quarterlyRaw, 64)
+	yearly, _ := strconv.ParseFloat(yearlyRaw, 64)
 	if cycles, _ := AvailableCycles(monthly, quarterly, yearly); len(cycles) > 0 && base <= 0 {
 		return 0, 0, "", fmt.Errorf("该产品未提供所选计费周期")
 	}

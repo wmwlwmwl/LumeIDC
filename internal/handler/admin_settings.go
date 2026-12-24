@@ -207,11 +207,12 @@ func (a *Admin) adminSettings(w http.ResponseWriter, r *http.Request) {
 // settingsSaveCtx 设置保存请求的共享上下文：各设置分组的私有保存方法复用
 // 字段读取（fv）、写库（set/setFlag）与响应（fail/success），错误聚合到 setErr。
 type settingsSaveCtx struct {
-	a      *Admin
-	w      http.ResponseWriter
-	r      *http.Request
-	vals   map[string]string
-	setErr error
+	a       *Admin
+	w       http.ResponseWriter
+	r       *http.Request
+	vals    map[string]string
+	pending map[string]string
+	setErr  error
 }
 
 func (c *settingsSaveCtx) fv(k string) string {
@@ -222,12 +223,10 @@ func (c *settingsSaveCtx) fv(k string) string {
 }
 
 func (c *settingsSaveCtx) set(k, v string) {
-	if err := c.a.Settings.Set(c.r.Context(), k, v); err != nil {
-		log.Printf("[settings] 保存 %s 失败: %v", k, err)
-		if c.setErr == nil {
-			c.setErr = err
-		}
+	if c.pending == nil {
+		c.pending = map[string]string{}
 	}
+	c.pending[k] = v
 }
 
 func (c *settingsSaveCtx) setFlag(key string) {
@@ -247,6 +246,13 @@ func (c *settingsSaveCtx) fail(msg string) {
 }
 
 func (c *settingsSaveCtx) success() {
+	// 所有键一次 upsert：单条语句原子生效，也避免一次保存 8~20 次往返。
+	if c.setErr == nil && len(c.pending) > 0 {
+		if err := c.a.Settings.SetMany(c.r.Context(), c.pending); err != nil {
+			log.Printf("[settings] 批量保存失败: %v", err)
+			c.setErr = err
+		}
+	}
 	// ponytail: 部分键写入失败时不能报"已保存"——DB 异常下管理员会误以为配置已生效
 	if c.setErr != nil {
 		c.fail("部分配置保存失败，请重试")
@@ -545,10 +551,7 @@ func (c *settingsSaveCtx) saveMailAccounts() bool {
 		clean = append(clean, a)
 	}
 	storedJSON, _ := json.Marshal(clean)
-	if err := s.Set(c.r.Context(), mailAccountsKey, string(storedJSON)); err != nil {
-		http.Error(c.w, "保存邮件账号失败", 500)
-		return false
-	}
+	c.set(mailAccountsKey, string(storedJSON))
 	// 失败冷却秒数（默认 60，可配 1~86400）
 	cooldown := 60
 	if v := strings.TrimSpace(c.fv(mailCooldownKey)); v != "" {
@@ -559,10 +562,7 @@ func (c *settingsSaveCtx) saveMailAccounts() bool {
 			}
 		}
 	}
-	if err := s.Set(c.r.Context(), mailCooldownKey, strconv.Itoa(cooldown)); err != nil {
-		http.Error(c.w, "保存发送配置失败", 500)
-		return false
-	}
+	c.set(mailCooldownKey, strconv.Itoa(cooldown))
 	// 镜像首个账号到旧单组键（兼容旧读取路径，列表保存后仍可用）
 	if len(clean) > 0 {
 		first := clean[0]

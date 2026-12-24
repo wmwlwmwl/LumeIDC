@@ -214,6 +214,28 @@ const columns = ref<ColumnOption[]>([
 ])
 
 const startRequest = useAdminRequest()
+const POLL_ACTIVE_MS = 10000
+const POLL_IDLE_MS = 60000
+// 只有全部行都处于稳定状态（激活/已停机且无过渡态、无失败待处理）时才降频到 60s；
+// 待开通、状态未知或存在待处理项时保持 10s 轮询。
+function needsPolling(): boolean {
+  return list.value.some((row) => {
+    const settled = row.status_text === '激活' || row.status_text === '已停机'
+    return !settled || !!row.transition || !!row.prov_err
+  })
+}
+function scheduleNext() {
+  clearTimeout(timer)
+  if (disposed || inFlight > 0 || document.hidden) return
+  timer = setTimeout(() => void load(true), needsPolling() ? POLL_ACTIVE_MS : POLL_IDLE_MS)
+}
+function onVisibilityChange() {
+  if (document.hidden) {
+    clearTimeout(timer)
+    return
+  }
+  if (inFlight === 0) void load(true)
+}
 async function load(silent = false) {
   const isCurrent = startRequest()
   if (!isCurrent) return
@@ -234,11 +256,14 @@ async function load(silent = false) {
   } finally {
     if (isCurrent()) loading.value = false
     inFlight--
-    // 所有在途查询结束后再等 10 秒；用户搜索不受轮询锁限制。
-    if (!disposed && inFlight === 0) timer = setTimeout(() => load(true), 10000)
+    // 所有在途查询结束后再排下一轮；用户搜索不受轮询锁限制。
+    if (!disposed && inFlight === 0) scheduleNext()
   }
 }
-onMounted(() => load())
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  void load()
+})
 // 已在本页时从通知铃铛再次跳入（只变 query、组件不重建）：同步关键词并重新查询，
 // 否则管理员点了铃铛却看不到任何变化。
 watch(
@@ -254,6 +279,7 @@ watch(
 onBeforeUnmount(() => {
   disposed = true
   recoverGeneration++
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   clearTimeout(timer)
   clearTimeout(retryTimer)
 })
@@ -599,7 +625,7 @@ async function saveEdit() {
         @refresh="load()"
       >
         <template #left>
-          <span class="admin-count">共 <b>{{ list.length }}</b> 个实例（每 10 秒自动刷新）</span>
+          <span class="admin-count">共 <b>{{ list.length }}</b> 个实例（待处理时每 10 秒、空闲时每 60 秒自动刷新，页面隐藏时暂停）</span>
         </template>
       </ArtTableHeader>
 

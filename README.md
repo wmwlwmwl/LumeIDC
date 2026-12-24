@@ -13,7 +13,7 @@
 
 ## 环境要求
 
-- Go 1.22+（仅编译时需要）
+- Go 1.26+（仅编译时需要，与 `go.mod` 保持一致）
 - PostgreSQL 12+
 
 ## 快速开始
@@ -33,6 +33,21 @@ go build -o lumeidc ./cmd/lumeidc
 3. 浏览器打开 `http://localhost:8080/install`，按表单填写数据库地址/端口/库名/用户/密码和管理员账号，提交即完成安装。
 
 安装完成后 `config.yaml` 自动生成（权限 0600），安装向导永久锁定。修改监听端口可直接改配置文件或用环境变量 `LISTEN=:9000` 覆盖。
+
+## 升级说明
+
+启动时会自动执行内嵌迁移。若数据库还有更早的未执行迁移（例如只迁移到 079），请先由有权限的数据库账号执行完所有未完成迁移（含 080 的 `ALTER TABLE` 和 081–086 的索引迁移），不能只预建索引。
+
+081–086 使用 `CREATE INDEX CONCURRENTLY`，需要数据库账号对目标业务表有创建索引权限，并需要写入 `schema_migrations` 登记版本。若复用仅有运行权限的既有账号，且更早迁移均已登记，可由有权限的账号预建以下索引（定义一致且有效时迁移会跳过创建，但仍需启动账号能写入 `schema_migrations`；否则请由有权限的账号先完成迁移）：
+
+- `idx_invoices_order` on `invoices(order_id)`
+- `idx_services_order` on `services(order_id)`
+- `idx_fulfillment_jobs_service` on `fulfillment_jobs(service_id, status)`
+- `idx_orders_service` on `orders(service_id) WHERE service_id IS NOT NULL`
+- `idx_coupon_usages_order` on `coupon_usages(order_id)`
+- `idx_notifications_user_id` on `notifications(user_id, id DESC)`
+
+并发建索引中断留下的无效索引会在下次启动时自动删除并重建；若同名索引定义与迁移不一致，启动会报错并提示人工核对。
 
 ## 支付配置
 
@@ -114,7 +129,7 @@ cd .. && go build -o lumeidc ./cmd/lumeidc
 
 `webui/dist` 已加入 `.gitignore`（仅保留 `.gitkeep` 占位），干净 clone 可直接 `go build`/`go test`；但**运行前必须构建前端**，否则进程启动时即报错。仅构建机需要 Node，运行环境仍为单二进制。
 
-**已知取舍（体积）**：Element Plus 目前为 `app.use(ElementPlus)` 全量注册 + `element-plus/dist/index.css` 全量样式，前端主包约 1 MB（gzip ~350 KB）、样式约 380 KB。如需瘦身，可改用 `unplugin-vue-components` + `unplugin-auto-import` 按需引入——但需同时把各文件显式 `import { ElMessage } from 'element-plus'` 改为自动导入（否则程序式组件的样式不会随包引入），并改用 `<el-config-provider :locale="zhCn">` 配置中文，属于一次跨约 30 个文件的重构，务必逐个页面回归。ECharts 已完成按需注册（仅折线图所需模块，异步加载，不进首屏）。
+**已知取舍（体积）**：Element Plus 已通过 `unplugin-vue-components` + `unplugin-auto-import` + `unplugin-element-plus` 按需引入，中文由 `AdminRoot.vue` 的 `ElConfigProvider` 配置；ECharts 仅注册折线/柱状图所需模块并异步加载，不进首屏。如需进一步瘦身，可在 `npm run build` 后检查产物，按需拆分 vendor chunk（echarts / novnc / element-plus）。
 
 开发期 `web/` 内 `npm run dev` 会把 API 代理到本地 Go 服务（`/__api/*` → `:8080`，即 `config.yaml` 的 `listen` 默认值；若本地改了端口，用 `LUME_DEV_API=http://localhost:端口 npm run dev` 覆盖）。
 
@@ -123,10 +138,6 @@ cd .. && go build -o lumeidc ./cmd/lumeidc
 VNC 控制台为前台 SPA 页面（`/services/{id}/console`，`web/src/views/ServiceConsole.vue`），满屏裸页（路由 `meta.bare`，不套前台头尾），noVNC 以 `@novnc/novnc` 随前端打包；Go 侧只保留 wss 隧道 `vnc-ws` 与会话密码 `vnc-pass`，上游 wss 地址与令牌不下发浏览器。
 
 安装结果页（`done.html`、`error.html`）仍由 Go 原生渲染，样式已全部内联，不依赖外部静态资源。
-
-## ai提供商
-
-https://api.6top.site/
 
 
 ## License

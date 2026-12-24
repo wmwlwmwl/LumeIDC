@@ -2,9 +2,11 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"lumeidc/internal/middleware"
 	"lumeidc/internal/repo"
+	"lumeidc/internal/service"
 )
 
 // Session GET /session — SPA 启动端：启动（或复用）匿名会话，返回
@@ -22,7 +24,18 @@ func (h *Session) get(w http.ResponseWriter, r *http.Request) {
 	// 响应含 CSRF 令牌、邮箱/手机号与余额，禁止任何中间层缓存（同项目其他敏感 GET 同款）。
 	w.Header().Set("Cache-Control", "no-store")
 	csrf := csrfOf(h.PageStore, w, r) // 无会话时启动匿名会话并 Set-Cookie
-	si := h.currentSiteInfo()
+	// 站点信息与认证开关一次 GetMany 读齐（该端点由 SPA 每次启动/聚焦刷新调用）。
+	vals := map[string]string{}
+	if h.Settings != nil {
+		keys := append([]string{
+			service.KeySiteName, service.KeySiteDescription, service.KeySiteKeywords,
+			service.KeyServiceEmail, service.KeyServicePhone, service.KeyServiceHours, service.KeyServiceContacts,
+		}, sessionAuthKeys...)
+		if m, err := h.Settings.GetMany(r.Context(), keys...); err == nil {
+			vals = m
+		}
+	}
+	si := service.SiteInfoFromValues(vals)
 
 	out := map[string]any{
 		"csrf": csrf,
@@ -38,7 +51,7 @@ func (h *Session) get(w http.ResponseWriter, r *http.Request) {
 		"user":  nil, // 匿名会话返回 null，前端统一判空
 		"admin": h.adminBlock(r),
 		// 认证配置：前端据此决定登录/注册页要展示哪些方式（验证码/邮箱验证码/手机验证码登录）。
-		"auth": h.authFlags(r),
+		"auth": authFlagsFromValues(vals),
 	}
 
 	if sess := middleware.FromSession(r.Context()); sess != nil && sess.UserID > 0 {
@@ -48,9 +61,10 @@ func (h *Session) get(w http.ResponseWriter, r *http.Request) {
 				user["email"] = u.Email
 				user["name"] = u.Name
 				user["phone"] = u.Phone
+				user["balance"] = strconv.FormatFloat(u.Balance, 'f', 2, 64)
 			}
 		}
-		if h.Balance != nil {
+		if _, ok := user["balance"]; !ok && h.Balance != nil {
 			if bal, err := h.Balance.Get(r.Context(), sess.UserID); err == nil {
 				user["balance"] = bal
 			}
@@ -85,34 +99,29 @@ func (h *Session) adminBlock(r *http.Request) map[string]any {
 	return admin
 }
 
-// authFlags 汇总认证相关开关（登录/注册页据此决定展示哪些方式）。
-// 读不到设置时按关闭处理（前端回退到最简形态）。
-// 用 GetMany 一次读齐：此前逐键 Get，每个请求 12 条 SQL（该端点由 SPA 每次启动调用）。
-func (h *Session) authFlags(r *http.Request) map[string]any {
-	vals := map[string]string{}
-	if h.Settings != nil {
-		if m, err := h.Settings.GetMany(r.Context(),
-			"login_phone_otp_enabled",
-			"registration_email_enabled",
-			"registration_phone_enabled",
-			"registration_email_verification_required",
-			"registration_phone_verification_required",
-			"registration_require_both",
-			"profile_change_require_old_email",
-			"profile_change_require_old_phone",
-			"captcha_enabled",
-			"captcha_register_enabled",
-			"captcha_login_enabled",
-			"external_captcha_login_enabled",
-			"external_captcha_register_enabled",
-			"external_captcha_register_code_enabled",
-			"external_captcha_forgot_code_enabled",
-			"external_captcha_profile_code_enabled",
-			"external_captcha_phone_login_code_enabled",
-		); err == nil {
-			vals = m
-		}
-	}
+// sessionAuthKeys 认证相关开关（登录/注册页据此决定展示哪些方式）。
+var sessionAuthKeys = []string{
+	"login_phone_otp_enabled",
+	"registration_email_enabled",
+	"registration_phone_enabled",
+	"registration_email_verification_required",
+	"registration_phone_verification_required",
+	"registration_require_both",
+	"profile_change_require_old_email",
+	"profile_change_require_old_phone",
+	"captcha_enabled",
+	"captcha_register_enabled",
+	"captcha_login_enabled",
+	"external_captcha_login_enabled",
+	"external_captcha_register_enabled",
+	"external_captcha_register_code_enabled",
+	"external_captcha_forgot_code_enabled",
+	"external_captcha_profile_code_enabled",
+	"external_captcha_phone_login_code_enabled",
+}
+
+// authFlagsFromValues 汇总认证相关开关；读不到设置时按关闭处理（前端回退到最简形态）。
+func authFlagsFromValues(vals map[string]string) map[string]any {
 	on := func(key string, fallback bool) bool {
 		if v, ok := vals[key]; ok && v != "" {
 			return v == "1"
