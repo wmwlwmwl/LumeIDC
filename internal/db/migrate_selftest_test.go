@@ -75,6 +75,12 @@ func TestNormalizeIndexDef(t *testing.T) {
 			existing:  `CREATE INDEX idx_demo ON "TenantB".invoices USING btree (order_id)`,
 			wantSame:  false,
 		},
+		{
+			name:      "块注释紧邻 token",
+			migration: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON invoices(order_id) WHERE x/*c*/IS NULL;",
+			existing:  "CREATE INDEX idx_demo ON public.invoices USING btree (order_id) WHERE (x IS NULL)",
+			wantSame:  true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,6 +105,7 @@ func TestConcurrentIndexTable(t *testing.T) {
 		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON public.invoices(order_id);", "public.invoices"},
 		{`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON "TenantA".invoices(order_id);`, `"TenantA".invoices`},
 		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON ONLY invoices(order_id);", "invoices"},
+		{"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_demo ON/*c*/invoices(order_id);", "invoices"},
 	}
 	for _, tc := range cases {
 		got, ok := concurrentIndexTable(tc.sql)

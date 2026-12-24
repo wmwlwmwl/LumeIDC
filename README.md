@@ -34,6 +34,19 @@ go build -o lumeidc ./cmd/lumeidc
 
 安装完成后 `config.yaml` 自动生成（权限 0600），安装向导永久锁定。修改监听端口可直接改配置文件或用环境变量 `LISTEN=:9000` 覆盖。
 
+## 升级说明
+
+启动时会自动执行内嵌迁移。索引迁移（081–086）使用 `CREATE INDEX CONCURRENTLY`，需要数据库账号对目标业务表有创建索引权限；若复用仅有运行权限的既有账号，请先由有权限的账号预建以下索引（定义一致且有效时迁移会直接登记版本并跳过创建）：
+
+- `idx_invoices_order` on `invoices(order_id)`
+- `idx_services_order` on `services(order_id)`
+- `idx_fulfillment_jobs_service` on `fulfillment_jobs(service_id, status)`
+- `idx_orders_service` on `orders(service_id) WHERE service_id IS NOT NULL`
+- `idx_coupon_usages_order` on `coupon_usages(order_id)`
+- `idx_notifications_user_id` on `notifications(user_id, id DESC)`
+
+并发建索引中断留下的无效索引会在下次启动时自动删除并重建；若同名索引定义与迁移不一致，启动会报错并提示人工核对。
+
 ## 支付配置
 
 登录管理后台 `/admin` → 支付网关，新增“支付宝”实例，填写应用 ID、应用私钥和支付宝公钥。应用公钥需先上传到支付宝开放平台；支付宝公钥用于服务器验证异步回调，两者不是同一把公钥。在线支付手续费率可在每个网关实例中单独设置（0 到 100%，按分四舍五入）；支付页会按所选网关的费率向用户加收，余额支付不收手续费。在线充值的手续费由用户承担，但充值到账仍为充值本金。

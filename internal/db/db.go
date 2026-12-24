@@ -293,6 +293,7 @@ func stripSQLComments(sqlText string) string {
 					i++
 				}
 			}
+			b.WriteByte(' ')
 		default:
 			b.WriteByte(c)
 			i++

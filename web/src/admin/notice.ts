@@ -17,15 +17,25 @@ export const adminNotifications = ref<AdminNotifications>({
 let started = false
 let loadSeq = 0
 let appliedSeq = 0
+let lastSeq = 0
 
 export async function loadAdminNotifications(): Promise<void> {
   const seq = ++loadSeq
   try {
     const data = await fetchAdminNotifications()
-    // 只采用比已应用完整结果更新的响应；较新请求失败时，较早的成功结果仍可落地。
-    // 部分失败结果不推进 appliedSeq，避免挡住随后到达的完整结果。
+    if (data.partial) {
+      // 已有完整结果时保留完整状态；尚无完整结果时只接受较新的部分结果。
+      // 部分结果不推进 appliedSeq，避免挡住随后到达的完整结果。
+      if (appliedSeq === 0 && seq > lastSeq) {
+        lastSeq = seq
+        adminNotifications.value = data
+      }
+      return
+    }
+    // 只采用比已应用完整结果更新的成功响应；较新请求失败时，较早的成功结果仍可落地。
     if (seq > appliedSeq) {
-      if (!data.partial) appliedSeq = seq
+      appliedSeq = seq
+      lastSeq = Math.max(lastSeq, seq)
       adminNotifications.value = data
     }
   } catch {
