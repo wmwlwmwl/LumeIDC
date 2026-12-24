@@ -36,7 +36,9 @@ go build -o lumeidc ./cmd/lumeidc
 
 ## 升级说明
 
-启动时会自动执行内嵌迁移。索引迁移（081–086）使用 `CREATE INDEX CONCURRENTLY`，需要数据库账号对目标业务表有创建索引权限；若复用仅有运行权限的既有账号，请先由有权限的账号预建以下索引（定义一致且有效时迁移会直接登记版本并跳过创建）：
+启动时会自动执行内嵌迁移。若数据库还有更早的未执行迁移（例如只迁移到 079），请先由有权限的数据库账号执行完所有未完成迁移（含 080 的 `ALTER TABLE` 和 081–086 的索引迁移），不能只预建索引。
+
+081–086 使用 `CREATE INDEX CONCURRENTLY`，需要数据库账号对目标业务表有创建索引权限，并需要写入 `schema_migrations` 登记版本。若复用仅有运行权限的既有账号，且更早迁移均已登记，可由有权限的账号预建以下索引（定义一致且有效时迁移会跳过创建，但仍需启动账号能写入 `schema_migrations`；否则请由有权限的账号先完成迁移）：
 
 - `idx_invoices_order` on `invoices(order_id)`
 - `idx_services_order` on `services(order_id)`
