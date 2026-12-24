@@ -552,7 +552,7 @@ onMounted(() => {
               <template #default="{ row }">{{ REQUIREMENT_LABELS[row.refund_requirement] || row.refund_requirement }}</template>
             </el-table-column>
             <el-table-column label="可退期限" width="100">
-              <template #default="{ row }">{{ ruleWindowText(row) }}</template>
+              <template #default="{ row }">{{ ruleWindowText(row as ProductRule) }}</template>
             </el-table-column>
             <el-table-column label="退款规则" width="100">
               <template #default="{ row }">{{ RULE_LABELS[row.refund_rule] || row.refund_rule }}</template>
@@ -568,8 +568,8 @@ onMounted(() => {
             </el-table-column>
             <el-table-column label="操作" width="120" fixed="right">
               <template #default="{ row }">
-                <el-button size="small" link type="primary" @click="openRuleDialog(row)">编辑</el-button>
-                <el-button size="small" link type="danger" @click="deleteRule(row)">删除</el-button>
+                <el-button size="small" link type="primary" @click="openRuleDialog(row as ProductRule)">编辑</el-button>
+                <el-button size="small" link type="danger" @click="deleteRule(row as ProductRule)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>

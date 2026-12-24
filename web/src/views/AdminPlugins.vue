@@ -21,7 +21,7 @@
             <el-switch
               :model-value="row.enabled"
               :loading="row._toggling"
-              @change="(v: string | number | boolean) => toggle(row, v === true)"
+              @change="(v: string | number | boolean) => toggle(row as PluginItem, v === true)"
             />
           </template>
         </el-table-column>
