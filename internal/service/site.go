@@ -44,17 +44,10 @@ type SiteInfo struct {
 	ServiceContacts []SiteContact
 }
 
-// LoadSiteInfo 从 settings 读取站点信息；缺省回退默认值。
-func LoadSiteInfo(ctx context.Context, s *repo.Settings) SiteInfo {
+// SiteInfoFromValues 由已读取的设置键值构造站点信息；缺省回退默认值。
+func SiteInfoFromValues(values map[string]string) SiteInfo {
 	defaults := map[string]string{
 		KeySiteName: DefaultSiteName,
-	}
-	keys := []string{KeySiteName, KeySiteDescription, KeySiteKeywords, KeyServiceEmail, KeyServicePhone, KeyServiceHours, KeyServiceContacts}
-	values := map[string]string{}
-	if s != nil {
-		if loaded, err := s.GetMany(ctx, keys...); err == nil {
-			values = loaded
-		}
 	}
 	read := func(key string) string {
 		if v := strings.TrimSpace(values[key]); v != "" {
@@ -96,6 +89,18 @@ func LoadSiteInfo(ctx context.Context, s *repo.Settings) SiteInfo {
 		info.Name = DefaultSiteName
 	}
 	return info
+}
+
+// LoadSiteInfo 从 settings 读取站点信息；缺省回退默认值。
+func LoadSiteInfo(ctx context.Context, s *repo.Settings) SiteInfo {
+	keys := []string{KeySiteName, KeySiteDescription, KeySiteKeywords, KeyServiceEmail, KeyServicePhone, KeyServiceHours, KeyServiceContacts}
+	values := map[string]string{}
+	if s != nil {
+		if loaded, err := s.GetMany(ctx, keys...); err == nil {
+			values = loaded
+		}
+	}
+	return SiteInfoFromValues(values)
 }
 
 // SiteName 返回站点名称（邮件/验证码主题用）。

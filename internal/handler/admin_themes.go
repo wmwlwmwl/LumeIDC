@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 
 	"lumeidc/internal/repo"
 	"lumeidc/internal/service"
@@ -76,11 +77,22 @@ func listThemes(dist fs.FS) ([]ThemeInfo, error) {
 	return list, nil
 }
 
+// themeKeyCache 按 Settings 实例缓存当前模板键：SPA 文档每次导航都会调用
+// activeThemeKey，模板只在后台切换时变化，避免每次请求查 settings 表。
+var themeKeyCache sync.Map // map[*repo.Settings]string
+
 // activeThemeKey 读当前激活模板，校验合法性并回退 default。
 func activeThemeKey(r *http.Request, settings *repo.Settings, dist fs.FS) string {
 	key := ""
 	if settings != nil {
-		key, _ = settings.Get(r.Context(), service.KeySiteTheme)
+		if cached, ok := themeKeyCache.Load(settings); ok {
+			key = cached.(string)
+		} else {
+			key, _ = settings.Get(r.Context(), service.KeySiteTheme)
+			if validThemeKey(key) {
+				themeKeyCache.Store(settings, key)
+			}
+		}
 	}
 	if !validThemeKey(key) {
 		return "default"
@@ -139,6 +151,7 @@ func (a *Admin) themeSwitchCtx(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": 0, "msg": "保存失败，请稍后重试"})
 		return
 	}
+	themeKeyCache.Delete(a.Settings)
 	writeJSON(w, map[string]any{"ok": 1})
 }
 

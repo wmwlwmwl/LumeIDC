@@ -31,27 +31,9 @@ func (d *Deps) adminCSRF(w http.ResponseWriter, r *http.Request) string {
 }
 
 // currentSiteInfo 读取当前站点信息；Settings 未注入（安装期/测试）时回退默认。
-func (d *Deps) currentSiteInfo() service.SiteInfo {
+func (d *Deps) currentSiteInfo(ctx context.Context) service.SiteInfo {
 	if d == nil || d.Settings == nil {
 		return service.SiteInfo{Name: service.DefaultSiteName}
 	}
-	return service.LoadSiteInfo(context.Background(), d.Settings)
+	return service.LoadSiteInfo(ctx, d.Settings)
 }
-
-// fillSiteData 将站点信息写入渲染数据（前台/后台/认证页共用）。
-func (d *Deps) fillSiteData(data map[string]any) {
-	if data == nil {
-		return
-	}
-	si := d.currentSiteInfo()
-	data["SiteName"] = si.Name
-	data["SiteMark"] = siteFirstMark(si.Name)
-	data["SiteDescription"] = si.Description
-	data["SiteKeywords"] = si.Keywords
-	data["ServiceEmail"] = si.ServiceEmail
-	data["ServicePhone"] = si.ServicePhone
-	data["ServiceHours"] = si.ServiceHours
-}
-
-
-

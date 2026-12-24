@@ -339,7 +339,7 @@ func (h *Pay) payPage(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, _ := h.Invoices.KindByID(r.Context(), id)
 	data := payPageData{InvoiceNo: no, Amount: amount, InvoiceID: r.PathValue("invoiceID"), CSRF: h.pageCSRF(w, r), Recharge: kind == "recharge"}
-	si := h.currentSiteInfo()
+	si := h.currentSiteInfo(r.Context())
 	data.SiteName = si.Name
 	data.SiteMark = siteFirstMark(si.Name)
 	if bal, err := h.Balance.Get(r.Context(), userID); err == nil {
@@ -565,7 +565,7 @@ func (h *Pay) start(w http.ResponseWriter, r *http.Request) {
 		notifyURL = nb.NotifyURL(base, code)
 	}
 	ua := r.UserAgent()
-	payResult, err := impl.PayURL(r.Context(), gateway.PayRequest{InvoiceNo: no, Amount: prep.Payable, Title: h.currentSiteInfo().Name + " 账单 " + no,
+	payResult, err := impl.PayURL(r.Context(), gateway.PayRequest{InvoiceNo: no, Amount: prep.Payable, Title: h.currentSiteInfo(r.Context()).Name + " 账单 " + no,
 		NotifyURL: notifyURL, ReturnURL: base + "/pay/" + strconv.FormatInt(id, 10),
 		ClientIP: requestIP(r), IsMobile: isMobileUA(ua),
 		// 微信内置浏览器无法使用 H5 支付（JSAPI 需公众号授权，尚未实现）

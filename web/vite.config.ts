@@ -82,6 +82,21 @@ function copyThemeMeta(): Plugin {
   }
 }
 
+// --emptyOutDir 会清空 dist（含 .gitkeep），构建后补回占位文件，
+// 保证干净 clone 在未构建前端时也能通过 go:embed 编译。
+function keepDistGitkeep(): Plugin {
+  return {
+    name: 'lume-dist-gitkeep',
+    apply: 'build',
+    closeBundle() {
+      const dir = resolvePath('../internal/handler/webui/dist')
+      fs.mkdirSync(dir, { recursive: true })
+      const keep = path.join(dir, '.gitkeep')
+      if (!fs.existsSync(keep)) fs.writeFileSync(keep, '')
+    },
+  }
+}
+
 // 开发期：前台导航（非 /admin、/__api）回退到默认模板入口。
 // 直接访问 /themes/<name>/index.html 可预览其他模板，不拦截。
 // 注意：必须挂在 Vite 内部中间件之前（pre），否则根 index.html 缺失时
@@ -133,6 +148,7 @@ export default defineConfig(({ mode }) => {
       adminEntry(),
       themeEntry(),
       copyThemeMeta(),
+      keepDistGitkeep(),
     ],
     resolve: {
       alias: {

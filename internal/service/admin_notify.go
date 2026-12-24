@@ -191,12 +191,13 @@ func (n *Notifier) NotifyAdminOnce(ctx context.Context, alertKey, category, subj
 		if err := validateMailRecipient(to); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mail_outbox(recipient,subject,body,format) VALUES($1,$2,$3,$4)`,
-			to, fullSubject, fullBody, mailFormatHTML); err != nil {
-			log.Printf("[admin-alert] 告警邮件入队失败，键=%s: %v", alertKey, err)
-			return errors.New("管理员告警邮件入队失败")
-		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO mail_outbox(recipient,subject,body,format)
+		 SELECT r.recipient,$2,$3,$4 FROM unnest($1::text[]) AS r(recipient)`,
+		recipients, fullSubject, fullBody, mailFormatHTML); err != nil {
+		log.Printf("[admin-alert] 告警邮件入队失败，键=%s: %v", alertKey, err)
+		return errors.New("管理员告警邮件入队失败")
 	}
 	if err := tx.Commit(); err != nil {
 		return errors.New("管理员告警事务提交失败")

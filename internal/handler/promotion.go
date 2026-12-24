@@ -91,12 +91,10 @@ func (h *Pages) promotionDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	prices := h.Products.PricesByProduct(r.Context(), pricesetID, ids)
 
-	// 获取商品基本信息
-	prodMap := make(map[int64]string)
-	for _, pid := range ids {
-		if p, err := h.Products.Get(r.Context(), pid); err == nil {
-			prodMap[pid] = p.Name
-		}
+	// 获取商品基本信息（批量查询，避免逐商品 Get）
+	prodMap, err := h.Products.NamesByIDs(r.Context(), ids)
+	if err != nil {
+		prodMap = map[int64]string{}
 	}
 
 	// 计算活动价

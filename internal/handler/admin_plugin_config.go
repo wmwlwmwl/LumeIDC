@@ -40,6 +40,11 @@ func (h *AdminPluginConfig) Get(w http.ResponseWriter, r *http.Request) {
 	has := map[string]bool{}
 	schema := make([]plugin.ConfigField, len(h.Schema))
 	copy(schema, h.Schema)
+	keys := make([]string, 0, len(schema))
+	for _, f := range schema {
+		keys = append(keys, h.settingKey(f.Key))
+	}
+	loaded, _ := h.Settings.GetMany(ctx, keys...)
 	for i, f := range schema {
 		// 动态选项引用：plugin.events → 事件目录
 		if f.OptionsRef == "plugin.events" {
@@ -47,12 +52,12 @@ func (h *AdminPluginConfig) Get(w http.ResponseWriter, r *http.Request) {
 				schema[i].Options = append(schema[i].Options, plugin.ConfigOption{Value: e.Name, Label: e.Label})
 			}
 		}
-		v, err := h.Settings.Get(ctx, h.settingKey(f.Key))
+		v, ok := loaded[h.settingKey(f.Key)]
 		if f.Type == "password" {
-			has["has_"+f.Key] = err == nil && strings.TrimSpace(v) != ""
+			has["has_"+f.Key] = ok && strings.TrimSpace(v) != ""
 			continue
 		}
-		if err != nil {
+		if !ok {
 			v = f.Default
 		}
 		values[f.Key] = v
@@ -90,11 +95,9 @@ func (h *AdminPluginConfig) Save(w http.ResponseWriter, r *http.Request) {
 		pending[h.settingKey(f.Key)] = v
 	}
 	ctx := r.Context()
-	for k, v := range pending {
-		if err := h.Settings.Set(ctx, k, v); err != nil {
-			writeJSON(w, map[string]any{"ok": 0, "msg": "保存失败，请稍后重试"})
-			return
-		}
+	if err := h.Settings.SetMany(ctx, pending); err != nil {
+		writeJSON(w, map[string]any{"ok": 0, "msg": "保存失败，请稍后重试"})
+		return
 	}
 	if len(pending) > 0 {
 		keys := make([]string, 0, len(pending))

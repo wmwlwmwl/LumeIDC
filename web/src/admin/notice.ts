@@ -27,5 +27,11 @@ export function startAdminNoticePolling(): void {
   if (started) return
   started = true
   void loadAdminNotifications()
-  setInterval(loadAdminNotifications, 60000)
+  // 页面隐藏时跳过轮询，切回可见时立即补一次，避免后台标签页持续请求。
+  setInterval(() => {
+    if (!document.hidden) void loadAdminNotifications()
+  }, 60000)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void loadAdminNotifications()
+  })
 }

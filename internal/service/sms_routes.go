@@ -109,8 +109,32 @@ func smsRoutePublic(r SMSRoute) map[string]string {
 	return out
 }
 
+// loadSettingsKeys 一次读取多项设置；缺失键按空串返回（与逐键 coalesce 语义一致）。
+func loadSettingsKeys(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		out[key] = ""
+	}
+	rows, err := db.QueryContext(ctx, `SELECT key,value FROM settings WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, rows.Err()
+}
+
 func (n *Notifier) loadSMSRoute(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, r SMSRange) (SMSRoute, error) {
 	if !validSMSRange(r) {
 		return SMSRoute{}, errors.New("短信路由范围无效")
@@ -128,12 +152,12 @@ func (n *Notifier) loadSMSRoute(ctx context.Context, db interface {
 		if r != SMSRangeCN {
 			return SMSRoute{}, errors.New("该短信范围未配置路由")
 		}
-		input = map[string]string{}
-		for _, key := range smsSettingKeys {
-			var value string
-			if err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM settings WHERE key=$1),'')`, key).Scan(&value); err != nil {
-				return SMSRoute{}, errors.New("读取短信配置失败")
-			}
+		values, err := loadSettingsKeys(ctx, db, smsSettingKeys)
+		if err != nil {
+			return SMSRoute{}, errors.New("读取短信配置失败")
+		}
+		input = make(map[string]string, len(values))
+		for key, value := range values {
 			input[key] = strings.TrimSpace(value)
 		}
 	}
@@ -195,12 +219,11 @@ func (n *Notifier) saveSMSRoutes(ctx context.Context, tx *sql.Tx, routes smsRout
 	}
 	// 第一次迁移到结构化路由时，国内沿用已保存的旧单通道凭据；不要求管理员重复录入密钥。
 	if _, ok := oldRoutes[SMSRangeCN]; !ok {
-		legacy := map[string]string{}
-		for _, key := range smsSettingKeys {
-			var value string
-			if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM settings WHERE key=$1),'')`, key).Scan(&value); err != nil {
-				return errors.New("读取旧短信配置失败")
-			}
+		legacy, err := loadSettingsKeys(ctx, tx, smsSettingKeys)
+		if err != nil {
+			return errors.New("读取旧短信配置失败")
+		}
+		for key, value := range legacy {
 			legacy[key] = strings.TrimSpace(value)
 		}
 		if provider, config, routeErr := smsRouteConfig(smsLegacyRouteInput(legacy), SMSRangeCN); routeErr == nil && provider != "" {
