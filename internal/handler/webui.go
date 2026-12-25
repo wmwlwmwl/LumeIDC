@@ -178,6 +178,7 @@ func SPAGate(next http.Handler, settings *repo.Settings) http.Handler {
 		return next // 未构建前端：不接管任何路径
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept")
 		if r.Method == http.MethodGet {
 			isPaymentPage := false
 			if rest, ok := strings.CutPrefix(r.URL.Path, "/pay/"); ok && isAllDigits(rest) {
@@ -191,6 +192,8 @@ func SPAGate(next http.Handler, settings *repo.Settings) http.Handler {
 				serveSPADoc(w, r, dist, storefrontDoc(r, settings, dist))
 				return
 			}
+			// 浏览器导航（含扩展/代理改写 Accept 的情况）始终按页面处理；
+			// SPA 的 fetch 是 cors/empty，不会命中这里。
 			if !wantsJSON(r) {
 				// 后台壳（含登录页）由后台 SPA 承载；SSR 登录页仅保留给非导航请求。
 				if r.URL.Path == "/admin" || r.URL.Path == "/admin/" || r.URL.Path == "/admin/login" {

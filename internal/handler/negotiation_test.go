@@ -33,6 +33,24 @@ func TestWantsJSON(t *testing.T) {
 	}
 }
 
+func TestWantsJSONNavigation(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("Sec-Fetch-Dest", "document")
+	if wantsJSON(r) {
+		t.Fatal("浏览器导航（Sec-Fetch-Dest: document）不应按 JSON 处理")
+	}
+	r.Header.Del("Sec-Fetch-Dest")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	if wantsJSON(r) {
+		t.Fatal("浏览器导航（Sec-Fetch-Mode: navigate）不应按 JSON 处理")
+	}
+	r.Header.Set("Sec-Fetch-Mode", "cors")
+	if !wantsJSON(r) {
+		t.Fatal("SPA fetch（Sec-Fetch-Mode: cors）应继续按 JSON 处理")
+	}
+}
+
 func TestBodyValuesJSON(t *testing.T) {
 	body := `{"product_id":20,"cycle":"yearly","cfg_cpu":"2","cfg_mem":4,"enabled":true,"coupon":""}`
 	r := httptest.NewRequest("POST", "/order", bytes.NewBufferString(body))

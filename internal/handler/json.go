@@ -77,7 +77,11 @@ func jsonStatus(w http.ResponseWriter, r *http.Request, status int, msg string) 
 
 // wantsJSON 内容协商：客户端明确请求 application/json 且不接受 text/html 时返回 true。
 // SPA 的 fetch 带 Accept: application/json（详见 web/src/http），浏览器导航仍取 HTML（SSR）。
+// 浏览器导航（含扩展/代理改写 Accept 的情况）一律按页面处理；fetch 是 cors/empty，不会命中。
 func wantsJSON(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Dest") == "document" || r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+		return false
+	}
 	accept := r.Header.Get("Accept")
 	if accept == "" {
 		return false

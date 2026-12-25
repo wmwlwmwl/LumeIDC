@@ -118,6 +118,21 @@ func TestSPAGate(t *testing.T) {
 	if !reached {
 		t.Fatal("API 请求应透传给下游（JSON 处理）")
 	}
+	if !strings.Contains(rec.Header().Get("Vary"), "Accept") {
+		t.Fatalf("响应应带 Vary: Accept，实际 %q", rec.Header().Get("Vary"))
+	}
+
+	// 2.1) 浏览器导航即使 Accept 被改写为 json，也返回 SPA 外壳
+	reached = false
+	rec = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("Sec-Fetch-Dest", "document")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	h.ServeHTTP(rec, r)
+	if reached || !strings.Contains(rec.Body.String(), `<div id="app">`) {
+		t.Fatalf("浏览器导航应返回 SPA 外壳，reached=%v body=%q", reached, rec.Body.String())
+	}
 
 	// 3) 未接管路径（SSR 专属）→ 透传
 	reached = false
